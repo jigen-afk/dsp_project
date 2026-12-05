@@ -84,9 +84,12 @@ def pump(app,window,timeout=20):
 
 
 def test_ui_processing_and_state_transitions(tmp_path):
+    from test_automatic import TestEncoder
+
     app = QApplication.instance() or QApplication([])
     configure_appearance(app)
     window = MainWindow(tmp_path)
+    window.store.encoder = TestEncoder()
     errors=[]
     window.error=errors.append
     window.show()
@@ -116,21 +119,28 @@ def test_ui_processing_and_state_transitions(tmp_path):
     window.apply_effect()
     pump(app,window)
     assert len(window.processed)==len(audio)
-    window.set_original(synthetic_voice(0, 10), "成员甲注册录音")
+    window.set_original(synthetic_voice(0, 10, seconds=7), "成员甲注册录音")
     window.member_name.setText("成员甲")
     window.enroll_member()
     pump(app,window)
     assert window.member_list.count()==1
     assert not window.identify_button.isEnabled()
-    window.set_original(synthetic_voice(1, 20), "成员乙注册录音")
+    window.set_original(synthetic_voice(1, 20, seconds=7), "成员乙注册录音")
     window.member_name.setText("成员乙")
     window.enroll_member()
     pump(app,window)
     assert window.identify_button.isEnabled()
-    window.set_original(synthetic_voice(0, 99), "成员甲独立测试")
-    window.identify()
+    query = synthetic_voice(0, 99)
+    window.engine.stream = object()
+    def finish_recording():
+        window.engine.stream = None
+        return query
+    window.engine.stop_recording = finish_recording
+    window.stop_recording()
     pump(app,window)
     assert "成员甲" in window.speaker_result.text()
+    assert window.original is query
+    assert window.processed.shape == query.shape
     window.set_original(audio,"新原音")
     assert window.processed is None and not window.export_result_action.isEnabled()
     assert not errors,errors
@@ -138,17 +148,102 @@ def test_ui_processing_and_state_transitions(tmp_path):
     app.processEvents()
 
 
-def test_compact_aec_actions_and_reference_pairing(tmp_path):
+@pytest.mark.parametrize("strength", [0, 0.5, 1])
+def test_generated_echo_is_suppressed_from_previous_result(tmp_path, strength):
+    app = QApplication.instance() or QApplication([])
+    configure_appearance(app)
+    window = MainWindow(tmp_path)
+    errors = []
+    window.error = errors.append
+    audio = synthetic_voice(seconds=3)
+    # Exercise a chained input rather than assuming that the original is dry.
+    window.set_original(audio)
+    window.apply_enhance()
+    pump(app, window)
+    dry = window.processed.copy()
+    window.source_combo.setCurrentIndex(1)
+    window.echo_delay.setValue(750)
+    window.echo_decay.setValue(0.7)
+    window.echo_repeats.setValue(5)
+    window.apply_echo()
+    pump(app, window)
+    echoed = window.processed.copy()
+    window.echo_delay.setValue(20)  # The saved parameters must be used.
+    window.reverb_strength.setValue(strength)
+    assert window.echo_mode.tabText(1) == "回声抑制"
+    window.reverb_button.click()
+    pump(app, window)
+    if strength == 1:
+        np.testing.assert_allclose(window.processed, dry, atol=2e-6)
+    elif strength == 0:
+        np.testing.assert_array_equal(window.processed, echoed)
+        assert window.echo_metadata is not None
+    else:
+        padded = np.pad(dry, (0, len(echoed) - len(dry)))
+        np.testing.assert_allclose(window.processed, (echoed + padded) / 2, atol=2e-6)
+    assert not errors
+    assert window.original is audio
+    window.set_original(audio)
+    assert window.echo_metadata is None
+    window.close()
+
+
+@pytest.mark.parametrize("restore", ["full_strength", "undo"])
+def test_restore_after_partial_echo_suppression(tmp_path, restore):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path)
+    dry = synthetic_voice(seconds=2)
+    window.set_original(dry)
+    window.apply_echo()
+    pump(app, window)
+    window.source_combo.setCurrentIndex(1)
+    window.reverb_strength.setValue(0.5)
+    window.reverb_button.click()
+    pump(app, window)
+    partial = window.processed.copy()
+    assert len(partial) > len(dry)
+    if restore == "full_strength":
+        window.reverb_strength.setValue(1)
+        window.reverb_button.click()
+    else:
+        for strength in (0.5, 0):
+            window.reverb_strength.setValue(strength)
+            window.reverb_button.click()
+            pump(app, window)
+            np.testing.assert_array_equal(window.processed, partial)
+        assert window.undo_echo_button.isEnabled()
+        window.undo_echo_button.click()
+    pump(app, window)
+    np.testing.assert_allclose(window.processed, dry, atol=2e-6)
+    assert window.echo_metadata is None
+    window.close()
+
+
+def test_echo_suppression_of_original_ignores_result_metadata(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path)
+    audio = synthetic_voice(seconds=2)
+    window.set_original(audio)
+    window.apply_echo()
+    pump(app, window)
+    from dspstudio.automatic import suppress_room_reverb
+    expected = suppress_room_reverb(audio, window.reverb_strength.value())
+    window.reverb_button.click()
+    pump(app, window)
+    np.testing.assert_allclose(window.processed, expected, atol=1e-6)
+    window.close()
+
+
+def test_compact_reference_free_reverb_action(tmp_path):
     app = QApplication.instance() or QApplication([])
     configure_appearance(app)
     window = MainWindow(tmp_path)
     audio = synthetic_voice(seconds=3)
-    window.reference_source = audio
-    window.set_original(audio, "同步录音", synchronized_reference=audio)
+    window.set_original(audio, "单段录音")
     window.tabs.setCurrentIndex(1)
     window.echo_mode.setCurrentIndex(1)
     window.show()
-    assert window.aec_button.font().pointSize() == 14
+    assert window.reverb_button.font().pointSize() == 14
     for width, height, header_row in [(1180, 780, 0), (1000, 760, 0), (820, 600, 1), (820, 760, 1), (760, 560, 1)]:
         window.resize(width, height)
         app.processEvents()
@@ -156,18 +251,15 @@ def test_compact_aec_actions_and_reference_pairing(tmp_path):
         assert window.header.getItemPosition(mode_item)[0] == header_row
         for index in range(window.mode_tabs.count()):
             assert window.mode_tabs.rect().contains(window.mode_tabs.tabRect(index))
-        for name in ("record_button", "reference_button", "acoustic_button", "aec_button", "timeline", "compare_tabs",
+        for name in ("record_button", "reverb_button", "timeline", "compare_tabs",
                      "link_zoom", "audition_tabs", "play_button"):
             widget = getattr(window, name)
             assert widget.isEnabled()
             assert widget.visibleRegion().boundingRect() == widget.rect(), (width, height, name)
-        assert window.aec_button.height() >= 44
-    window.calibration.setValue(5)
-    assert "前 5 秒" in window.calibration_hint.text()
-    window.set_original(audio, "另一段录音")
-    assert not window.aec_button.isEnabled()
-    assert window.acoustic_button.isEnabled()
-    assert "原音已更换" in window.reference_label.text()
+        assert window.reverb_button.height() >= 44
+    window.reverb_button.click()
+    pump(app, window)
+    assert len(window.processed) == len(audio)
     window.toggle_spectrum(True)
     app.processEvents()
     for widget in (window.fit_db_button, window.link_zoom, window.timeline):

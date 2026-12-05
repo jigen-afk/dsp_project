@@ -4,6 +4,7 @@ from pathlib import Path
 source_dir = Path(SPECPATH).parent
 analysis = Analysis(
     [str(source_dir / "main.py")],
+    datas=[(str(source_dir / "dspstudio/models"), "dspstudio/models")],
     excludes=[
         "matplotlib", "pandas", "torch", "sklearn", "pytest", "IPython",
         "tkinter", "numba", "cv2", "sphinx", "docutils", "PIL",

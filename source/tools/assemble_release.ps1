@@ -18,6 +18,7 @@ foreach ($folder in @('dspstudio','tests','tools')) {
     New-Item -ItemType Directory -Path $target | Out-Null
     Get-ChildItem -LiteralPath (Join-Path $project $folder) -File | Copy-Item -Destination $target
 }
+Copy-Item -LiteralPath (Join-Path $project 'dspstudio/models') -Destination (Join-Path $release 'source/dspstudio') -Recurse
 foreach ($filename in @('main.py','requirements.txt','requirements-lock.txt','build.ps1','使用说明.md')) {
     Copy-Item -LiteralPath (Join-Path $project $filename) -Destination (Join-Path $release 'source')
 }

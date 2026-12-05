@@ -1,0 +1,28 @@
+ECAPA-TDNN for speaker embeddings
+Copyright SpeechBrain contributors. Licensed under Apache License 2.0.
+
+Source: https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb
+Revision: 0f99f2d0ebe89ac095bcc5903c4dd8f72b367286
+Source checkpoint: embedding_model.ckpt
+Source SHA-256: 0575cb64845e6b9a10db9bcb74d5ac32b326b8dc90352671d345e2ee3d0126a2
+
+DSP Studio converted the pretrained encoder to an ONNX graph with a waveform
+input, fixed Hamming-window Fourier filters, log-Mel features and sentence
+mean subtraction. The encoder was not retrained. See tools/export_ecapa.py.
+Model SHA-256: 399c5792b72204c9dd1b3911abe0f9422e14ce725162e1233bf48f8556f39c37
+
+GTCRN speech enhancement model
+Copyright (c) 2024 Rong Xiaobin, MIT (see LICENSE-GTCRN-MIT.txt).
+Source: https://github.com/Xiaobin-Rong/gtcrn/tree/502ebfab64da7c4a9af78dcb9c6ceef1ebb01c73/stream/onnx_models
+Model: gtcrn_simple.onnx, unmodified.
+Model SHA-256: b4718df6228e7bdf1a8a435cf98f838636eb2fd331acabf86ba87c5192ebcb87
+
+denoise_test_speech.flac
+"The Age of Chivalry, chapter IX: The Adventure of the Cart"
+Written by Thomas Bulfinch, read by Anders Lankford.
+LibriSpeech SLR12 sample 3436-172162-0000, licensed CC BY 4.0:
+https://creativecommons.org/licenses/by/4.0/
+Corpus: https://www.openslr.org/12/
+Source: https://github.com/librosa/data/blob/5285c94e33c74bbe97501f5c9fa95e5e2ce55d48/audio/3436-172162-0000.ogg
+DSP Studio resampled the recording from the linked Ogg file to 16 kHz,
+retained the first four seconds, and encoded the result as 16-bit FLAC.

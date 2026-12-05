@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 from . import SR
 from .audio import AudioEngine, read_audio, write_audio
-from .speaker import SpeakerStore
+from .voiceprint import VoiceprintStore
 from .widgets import SignalTimeline, clamp
 
 
@@ -204,15 +204,9 @@ class MainWindow(QMainWindow):
         self.data_root = self.root / "data"
         self.data_root.mkdir(parents=True, exist_ok=True)
         self.engine = AudioEngine()
-        self.store = SpeakerStore(self.data_root / "speakers")
+        self.store = VoiceprintStore(self.data_root / "speakers" / "ecapa-v1")
         self.original = None
         self.processed = None
-        self.reference = None
-        self.reference_source = None
-        self.reference_is_synchronized = False
-        self.noise = None
-        self.noise_name = ""
-        self.original_title = ""
         self.echo_metadata = None
         self.task = None
         self._playing = False
@@ -653,55 +647,26 @@ class MainWindow(QMainWindow):
     def build_enhancement(self):
         page, layout = self.mode_page()
         form = self.scroll_form(layout)
-        form.addWidget(self.hint("用纯噪声估计背景，减弱风扇和空调等稳定噪声。"))
-        form.addWidget(self.section_label("噪声来源"))
-        self.noise_mode = self.tab_bar(("录音开头", "独立噪声"))
-        form.addWidget(self.segmented(self.noise_mode), 0, Qt.AlignmentFlag.AlignLeft)
-        self.noise_options = QStackedWidget()
-
-        prefix = QWidget()
-        prefix_layout = QFormLayout(prefix)
-        prefix_layout.setContentsMargins(0, 0, 0, 0)
-        self.noise_duration = QDoubleSpinBox()
-        self.noise_duration.setRange(0.1, 3)
-        self.noise_duration.setSingleStep(0.1)
-        self.noise_duration.setValue(0.4)
-        self.noise_duration.setSuffix(" 秒")
-        self.noise_duration.setMaximumWidth(132)
-        prefix_layout.addRow("开头纯噪声时长", self.noise_duration)
-        self.noise_options.addWidget(prefix)
-
-        profile = QWidget()
-        profile_layout = QHBoxLayout(profile)
-        profile_layout.setContentsMargins(0, 0, 0, 0)
-        self.noise_button = self.button("导入纯噪声样本", self.import_noise)
-        profile_layout.addWidget(self.noise_button)
-        profile_layout.addStretch()
-        self.noise_options.addWidget(profile)
-        form.addWidget(self.noise_options)
-        self.noise_label = self.hint("录音开始时，前 0.4 秒保持安静。")
-        form.addWidget(self.noise_label)
-
+        form.addWidget(self.hint("GTCRN 自动抑制背景噪声。开始录音后可以直接说话。"))
         parameters = QFormLayout()
-        self.noise_strength = QDoubleSpinBox()
-        self.noise_strength.setRange(0, 3)
-        self.noise_strength.setSingleStep(0.1)
-        self.noise_strength.setValue(1.2)
+        self.noise_strength = QSpinBox()
+        self.noise_strength.setRange(0, 100)
+        self.noise_strength.setSingleStep(5)
+        self.noise_strength.setValue(100)
+        self.noise_strength.setSuffix(" %")
         self.noise_strength.setMaximumWidth(132)
-        self.noise_strength.setToolTip("建议 0.8～1.5，强度过高可能损伤部分语音")
+        self.noise_strength.setToolTip("0% 使用原音，100% 使用完整降噪结果")
         parameters.addRow("降噪强度", self.noise_strength)
         form.addLayout(parameters)
-        self.noise_mode.currentChanged.connect(self.noise_options.setCurrentIndex)
-        self.noise_mode.currentChanged.connect(self.update_noise_label)
-        self.noise_mode.currentChanged.connect(self.sync_controls)
-        self.noise_duration.valueChanged.connect(self.update_noise_label)
         self.enhance_button = self.button("执行语音增强", self.apply_enhance, True)
         layout.addWidget(self.enhance_button)
+        self.automatic_button = self.button("重新执行自动处理", self.process_original)
+        layout.addWidget(self.automatic_button)
         return page
 
     def build_echo(self):
         page, layout = self.mode_page()
-        self.echo_mode = self.tab_bar(("回声音效", "声学回声消除"))
+        self.echo_mode = self.tab_bar(("回声音效", "回声抑制"))
         layout.addWidget(self.segmented(self.echo_mode), 0, Qt.AlignmentFlag.AlignLeft)
         modes = QStackedWidget()
         effect_page = QWidget()
@@ -741,55 +706,21 @@ class MainWindow(QMainWindow):
         acoustic_layout = QVBoxLayout(acoustic)
         acoustic_layout.setContentsMargins(0, 0, 0, 0)
         acoustic_layout.setSpacing(6)
-        self.reference_button = self.button("导入远端参考", self.import_reference)
-        acoustic_layout.addWidget(self.reference_button)
         form = self.scroll_form(acoustic_layout)
-        self.reference_label = self.hint("导入扬声器的参考音频，再同步录制或使用对应的麦克风录音。")
-        form.addWidget(self.reference_label)
-
-        self.calibration = QDoubleSpinBox()
-        self.calibration.setRange(0.5, 15)
-        self.calibration.setValue(2.0)
-        self.calibration.setSuffix(" 秒")
-        self.calibration.setMaximumWidth(132)
-        self.auto_delay = QCheckBox("自动估计参考延时")
-        self.auto_delay.setChecked(True)
-        self.aec_delay = QDoubleSpinBox()
-        self.aec_delay.setRange(0, 2000)
-        self.aec_delay.setSuffix(" ms")
-        self.aec_delay.setMaximumWidth(132)
-        self.aec_delay.setEnabled(False)
-        self.auto_delay.toggled.connect(lambda auto: self.aec_delay.setEnabled(not auto))
-        self.aec_taps = QComboBox()
-        for taps in (128, 256, 512, 1024, 2048):
-            self.aec_taps.addItem(f"{taps} 抽头 · {taps / SR * 1000:g} ms", taps)
-        self.aec_taps.setCurrentIndex(2)
-        self.aec_taps.setMaximumWidth(212)
-        self.calibration_hint = self.hint("")
-        self.calibration.valueChanged.connect(self.update_calibration_hint)
-        self.update_calibration_hint()
-        form.addWidget(self.calibration_hint)
+        form.addWidget(self.hint("接着处理生成回声的上次结果时，按生成参数消除回声；录入的音频自动抑制反射拖尾。"))
         params = QFormLayout()
-        params.addRow("校准时长", self.calibration)
-        params.addRow("滤波器长度", self.aec_taps)
-        params.addRow(self.auto_delay)
-        params.addRow("手动延时", self.aec_delay)
+        self.reverb_strength = QDoubleSpinBox()
+        self.reverb_strength.setRange(0, 1)
+        self.reverb_strength.setSingleStep(0.05)
+        self.reverb_strength.setValue(1.0)
+        params.addRow("回声抑制强度", self.reverb_strength)
         form.addLayout(params)
-        self.acoustic_button = self.button("播放并录音", self.start_acoustic)
-        self.acoustic_button.setAccessibleName("播放远端参考并录音")
-        self.acoustic_button.setToolTip("通过扬声器播放参考，同时采集麦克风")
-        self.aec_button = self.button("执行 NLMS 消除", self.apply_aec, True)
-        actions = QHBoxLayout()
-        actions.addWidget(self.acoustic_button)
-        actions.addWidget(self.aec_button, 1)
-        acoustic_layout.addLayout(actions)
+        self.reverb_button = self.button("执行回声抑制", self.apply_reverb, True)
+        acoustic_layout.addWidget(self.reverb_button)
         modes.addWidget(acoustic)
         self.echo_mode.currentChanged.connect(modes.setCurrentIndex)
         layout.addWidget(modes, 1)
         return page
-
-    def update_calibration_hint(self):
-        self.calibration_hint.setText(f"使用扬声器，前 {self.calibration.value():g} 秒保持安静。")
 
     def build_speaker(self):
         page, layout = self.mode_page()
@@ -804,7 +735,7 @@ class MainWindow(QMainWindow):
         self.speaker_next = self.hint("")
         form.addWidget(self.speaker_next)
         self.member_list = QListWidget()
-        self.member_list.setAccessibleName("已注册成员与样本段数")
+        self.member_list.setAccessibleName("已注册成员")
         self.member_list.setFixedHeight(102)
         self.member_list.itemSelectionChanged.connect(self.sync_controls)
         form.addWidget(self.member_list)
@@ -823,15 +754,12 @@ class MainWindow(QMainWindow):
         details = QWidget()
         details_layout = QVBoxLayout(details)
         details_layout.setContentsMargins(0, 1, 0, 0)
-        self.reject_unknown = QCheckBox("实验性未知人拒识")
-        self.reject_unknown.setToolTip("阈值需要用本组独立录音验证")
-        details_layout.addWidget(self.reject_unknown)
         self.speaker_scores = QPlainTextEdit()
         self.speaker_scores.setReadOnly(True)
         self.speaker_scores.setFixedHeight(92)
-        self.speaker_scores.setPlaceholderText("识别后显示各成员的平均对数似然")
+        self.speaker_scores.setPlaceholderText("识别后显示各成员的余弦相似度")
         details_layout.addWidget(self.speaker_scores)
-        form.addWidget(self.disclosure("似然分数与拒识选项", details), 0, Qt.AlignmentFlag.AlignLeft)
+        form.addWidget(self.disclosure("成员匹配分数", details), 0, Qt.AlignmentFlag.AlignLeft)
         form.addWidget(details)
         self.speaker_result = QLabel()
         self.speaker_result.setObjectName("speakerResult")
@@ -978,29 +906,19 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(idle and (has or has_result))
         self.export_original_action.setEnabled(idle and has)
         self.export_result_action.setEnabled(idle and has_result)
-        self.enhance_button.setEnabled(idle and has_input and (self.noise_mode.currentIndex() == 0 or self.noise is not None))
+        self.enhance_button.setEnabled(idle and has_input)
         self.echo_button.setEnabled(idle and has_input)
         self.effect_button.setEnabled(idle and has_input)
         self.enroll_button.setEnabled(idle and has and bool(self.member_name.text().strip()))
         self.undo_echo_button.setEnabled(idle and self.echo_metadata is not None)
-        self.aec_button.setEnabled(idle and has_input and self.reference is not None)
-        self.acoustic_button.setEnabled(idle and (self.reference_source is not None or self.reference is not None))
-        self.reference_button.setEnabled(idle)
-        self.noise_button.setEnabled(idle)
+        self.reverb_button.setEnabled(idle and has_input)
+        self.automatic_button.setEnabled(idle and has)
         self.identify_button.setEnabled(idle and has and member_count >= 2)
         self.delete_member_button.setEnabled(idle and self.member_list.currentItem() is not None)
 
-    def set_original(self, audio, title="原始语音", *, synchronized_reference=None):
+    def set_original(self, audio, title="原始语音"):
         self.stop_playback(announce=False)
         self._preview_finished = False
-        if synchronized_reference is not None:
-            self.reference = synchronized_reference.copy()
-            self.reference_is_synchronized = True
-            self.reference_label.setText("已配对本次同步录音和播放参考，可以执行消除。")
-        elif self.reference_is_synchronized:
-            self.reference = None
-            self.reference_is_synchronized = False
-            self.reference_label.setText("原音已更换。请重新同步录制，或导入与新录音对应的参考。")
         self.original = audio
         self.original_title = title
         self.processed = None
@@ -1093,10 +1011,7 @@ class MainWindow(QMainWindow):
         self.stop_playback(announce=False)
         try:
             self.engine.start_recording(self.input_device.currentData())
-            if self.tabs.currentIndex() == 0 and self.noise_mode.currentIndex() == 0:
-                self.log(f"正在录音。前 {self.noise_duration.value():g} 秒保持安静，然后说话。")
-            else:
-                self.log("正在录音。录完请点击结束录音。")
+            self.log("正在录音。录完请点击结束录音。")
             self.sync_controls()
         except Exception as exc:
             self.error("无法开启麦克风："+str(exc)+"\n请检查 Windows 麦克风权限、设备连接或更换输入设备。")
@@ -1104,33 +1019,20 @@ class MainWindow(QMainWindow):
     def stop_recording(self):
         if not self.engine.stream:
             return
-        mode = self.engine.mode
         try:
             audio = self.engine.stop_recording()
-            if mode == "acoustic":
-                self.set_original(audio, "声学实验麦克风录音", synchronized_reference=self.engine.reference)
-            else:
-                self.set_original(audio, "麦克风实录")
+            self.set_original(audio, "麦克风实录")
             if self.engine.warning:
                 self.log("音频设备提示："+self.engine.warning+"；可能存在丢帧，请检查设备或重录。")
         except Exception as exc:
             self.error(str(exc))
+            return
         finally:
             self.level_meter.setValue(0)
             self.update_clip_label()
             self.sync_controls()
 
-    def start_acoustic(self):
-        playback = self.reference_source if self.reference_source is not None else self.reference
-        if playback is None:
-            return self.error("请先导入远端参考。")
-        self.stop_playback(announce=False)
-        try:
-            self.engine.start_acoustic(playback,self.input_device.currentData(),self.output_device.currentData(),self.volume.value()/100)
-            self.log(f"同步播放录音中。前 {self.calibration.value():g} 秒保持安静，播放完成后自动结束。")
-            self.sync_controls()
-        except Exception as exc:
-            self.error("声学实验无法开始："+str(exc))
+        self.process_original()
 
     def tick(self):
         if self.engine.stream:
@@ -1285,41 +1187,67 @@ class MainWindow(QMainWindow):
             self.fit_db_button.setVisible(checked)
             self.update_timeline_tools(self.timeline.width())
 
-    def import_noise(self):
-        path,_ = QFileDialog.getOpenFileName(self,"导入纯环境噪声",str(self.root),"音频 (*.wav *.flac *.ogg)")
-        if path:
-            def done(x):
-                self.noise = x
-                self.noise_name = Path(path).name
-                self.noise_mode.setCurrentIndex(1)
-                self.update_noise_label()
-                self.log("已载入独立噪声样本。")
-            self.run_task("载入噪声样本",lambda _:read_audio(path),done)
-
-    def update_noise_label(self):
-        if self.noise_mode.currentIndex() == 0:
-            self.noise_label.setText(f"录音开始时，前 {self.noise_duration.value():g} 秒保持安静。")
-        elif self.noise is None:
-            self.noise_label.setText("请导入同一环境录制的纯噪声。")
-        else:
-            self.noise_label.setText(f"{self.noise_name} · {len(self.noise)/SR:.2f} 秒")
-
     def apply_enhance(self):
-        try:
-            x = self.selected_audio()
-            strength,duration = self.noise_strength.value(),self.noise_duration.value()
-            noise = None
-            if self.noise_mode.currentIndex() == 1:
-                if self.noise is None:
-                    raise ValueError("请先导入独立噪声样本。")
-                noise = self.noise.copy()
-            if noise is None and len(x)/SR < duration+0.1:
-                raise ValueError("输入音频需长于噪声估计时长，请缩短噪声时长或导入独立噪声样本")
-            from .dsp import enhance
+        from .denoise import enhance_recording
 
-            self.run_task("执行语音增强",lambda _:enhance(x,strength,duration,noise),lambda out:self.set_result(out,"语音增强"))
-        except Exception as exc:
-            self.error(str(exc))
+        try:
+            audio = self.selected_audio()
+        except ValueError as exc:
+            return self.error(str(exc))
+        strength = self.noise_strength.value() / 100
+        self.run_task("语音增强", lambda progress: enhance_recording(audio, strength, progress),
+                      lambda result: self.set_result(result, "语音增强"))
+
+    def apply_reverb(self):
+        from .automatic import suppress_echo
+
+        try:
+            audio = self.selected_audio()
+        except ValueError as exc:
+            return self.error(str(exc))
+        strength = self.reverb_strength.value()
+        metadata = self.echo_metadata.copy() if self.source_combo.currentIndex() == 1 and self.echo_metadata else None
+        if metadata is not None and strength > 0:
+            # Each strength uses the same generated echo. Zero bypasses processing.
+            audio = metadata["generated_audio"]
+        retained_metadata = metadata if strength < 1 else None
+        self.run_task("回声抑制",
+                      lambda progress: suppress_echo(audio, strength, metadata, progress),
+                      lambda result: self.set_result(result, "回声抑制", retained_metadata))
+
+    def process_original(self):
+        from .automatic import suppress_room_reverb
+        from .denoise import enhance_recording
+
+        if self.original is None:
+            return
+        audio = self.original
+        noise, reverb = self.noise_strength.value() / 100, self.reverb_strength.value()
+        can_identify = len(self.store.members()) >= 2
+
+        def process(progress):
+            restored = suppress_room_reverb(audio, reverb, lambda value: progress(value * 50 // 100))
+            enhanced = enhance_recording(restored, noise, lambda value: progress(50 + value * 40 // 100))
+            progress(90)
+            match = message = None
+            if can_identify:
+                try:
+                    match = self.store.identify(audio)
+                except Exception as exc:
+                    message = str(exc)
+            progress(100)
+            return enhanced, match, message
+
+        def done(result):
+            enhanced, match, message = result
+            self.set_result(enhanced, "自动降噪与回响抑制")
+            if match:
+                self.show_speaker_match(match)
+            elif message:
+                self.speaker_result.setText("待确认 · " + message)
+                self.speaker_result.show()
+
+        self.run_task("自动处理当前录音", process, done)
 
     def apply_echo(self):
         try:
@@ -1329,7 +1257,9 @@ class MainWindow(QMainWindow):
             config = EchoConfig(self.echo_delay.value(),self.echo_decay.value(),self.echo_repeats.value())
             def done(result):
                 out,scale = result
-                self.set_result(out,"回声生成",{"config":config,"scale":scale,"length":len(x)})
+                self.set_result(out, "回声生成", {
+                    "config": config, "scale": scale, "length": len(x), "generated_audio": out,
+                })
             self.run_task("生成回声",lambda _:add_echo(x,config),done)
         except Exception as exc:
             self.error(str(exc))
@@ -1339,37 +1269,9 @@ class MainWindow(QMainWindow):
             return
         from .dsp import undo_echo
 
-        meta,x = self.echo_metadata.copy(),self.processed.copy()
+        meta = self.echo_metadata.copy()
+        x = meta["generated_audio"]
         self.run_task("按本次生成参数还原回声",lambda _:undo_echo(x,meta["config"],meta["scale"],meta["length"]),lambda out:self.set_result(out,"已知回声逆滤波还原"))
-
-    def import_reference(self):
-        path,_ = QFileDialog.getOpenFileName(self,"导入远端播放参考",str(self.root),"音频 (*.wav *.flac *.ogg)")
-        if path:
-            def done(x):
-                self.reference = x
-                self.reference_source = x.copy()
-                self.reference_is_synchronized = False
-                self.reference_label.setText(f"{Path(path).name} · {len(x)/SR:.2f} 秒。可同步录制，或用于对应录音。")
-                self.log("已载入远端参考音频。")
-            self.run_task("读取远端参考",lambda _:read_audio(path),done)
-
-    def apply_aec(self):
-        try:
-            if self.reference is None:
-                raise ValueError("请先同步录制，或导入对应的播放参考。")
-            from .dsp import cancel_echo
-
-            x,reference = self.selected_audio(),self.reference.copy()
-            delay = None if self.auto_delay.isChecked() else self.aec_delay.value()
-            taps,cal = self.aec_taps.currentData(),self.calibration.value()
-            def done(result):
-                out,stats = result
-                self.set_result(out,"NLMS 回声消除")
-                self.log(f"校准验证衰减 {stats['calibration_reduction_db']:.2f} dB，参考延时 {stats['delay_ms']:.2f} ms。"
-                         f"\n校准后能量下降 {stats['energy_reduction_db']:.2f} dB，包含近端讲话时仅供对照。")
-            self.run_task("自适应回声消除",lambda p:cancel_echo(x,reference,delay,taps,0.35,cal,p),done)
-        except Exception as exc:
-            self.error(str(exc))
 
     def refresh_members(self):
         selected = self.member_list.currentItem()
@@ -1386,8 +1288,10 @@ class MainWindow(QMainWindow):
         self.member_title.setText(f"已注册成员 {len(names)} 人")
         self.member_list.setVisible(bool(names))
         self.delete_member_button.setVisible(bool(names))
-        prompt = ("录一段语音，填写成员姓名，再点击注册。建议每人录 3 段不同内容。"
-                  if len(names) < 2 else "重新录一段未用于注册的语音，再点击识别。")
+        prompt = ("每人只录一段 15～25 秒语音，填写姓名后注册。同名重新注册将替换模板。"
+                  if len(names) < 2 else "结束录音后自动识别，也可手动识别当前原音。")
+        if (self.data_root / "speakers" / "members.json").exists():
+            prompt += " 旧版 MFCC 声纹需要重新录制注册。"
         self.speaker_next.setText(prompt)
 
     def enroll_member(self):
@@ -1396,33 +1300,28 @@ class MainWindow(QMainWindow):
             self.error("请先填写成员姓名")
             return
         audio = self.original.copy()
-        def register(_):
-            entry = self.store.enroll(name,audio)
-            self.store.train()
-            return entry
         def done(entry):
             self.speaker_result.setText("已注册："+entry["name"])
             self.speaker_result.show()
-            self.log(f"已为 {entry['name']} 追加 {entry['seconds']:.1f} 秒声纹样本。")
-        self.run_task("提取声纹并训练模型",register,done)
+            self.log(f"已为 {entry['name']} 保存 {entry['seconds']:.1f} 秒录音的声纹模板。")
+        self.run_task("提取声纹", lambda _: self.store.enroll(name, audio), done)
 
     def identify(self):
         if len(self.store.members()) < 2:
             return self.error("请先注册至少两名成员。")
         audio = self.original.copy()
-        reject = self.reject_unknown.isChecked()
-        def done(result):
-            self.speaker_result.setText("识别结果："+result["name"])
-            self.speaker_result.show()
-            scores = [f"{name}：{score:.3f}" for name,score in result["scores"]]
-            if result["margin"] is not None:
-                scores.append(f"前两名得分差：{result['margin']:.3f}")
-            if result["uncertain"]:
-                scores.append("匹配较弱或候选接近，建议补充不同句子的录音再测试。")
-            scores.append("请用独立测试录音评估识别率；本结果不是认证凭据。")
-            self.speaker_scores.setPlainText("\n".join(scores))
-            self.log("说话人识别完成："+result["name"])
-        self.run_task("识别说话人",lambda _:self.store.identify(audio,reject),done)
+        self.run_task("识别说话人", lambda _: self.store.identify(audio), self.show_speaker_match)
+
+    def show_speaker_match(self, result):
+        self.speaker_result.setText("识别结果：" + result["name"])
+        self.speaker_result.show()
+        scores = [f"{name}：{score:.3f}" for name, score in result["scores"]]
+        if result["margin"] is not None:
+            scores.append(f"前两名得分差：{result['margin']:.3f}")
+        if result["uncertain"]:
+            scores.append("匹配较弱或候选接近。请用一段清晰的单人语音重试。")
+        self.speaker_scores.setPlainText("\n".join(scores))
+        self.log("说话人识别完成：" + result["name"])
 
     def delete_member(self):
         item = self.member_list.currentItem()
@@ -1455,15 +1354,15 @@ class MainWindow(QMainWindow):
         dialog.setText("数字音效实验室 · 快速开始")
         dialog.setInformativeText(
             "1. 在音频设备中选择麦克风和扬声器，再录音或导入已有音频。\n"
-            "2. 用录音开头降噪时，先按页面标出的时长保持安静。也可以导入独立噪声样本。\n"
-            "3. 回声音效可以直接还原。做声学回声消除时，请导入参考并在校准期间保持安静。\n"
-            "4. 每位成员建议注册至少 3 段不同的话。注册两名成员后，可用新的录音测试识别。\n"
+            "2. 录完会自动降噪并抑制回响，录音开头可以直接说话。\n"
+            "3. 产生回声后，选择接着处理上次结果，再执行回声抑制。强度 1 可消除本次生成的回声。\n"
+            "4. 每位成员只录一段 15～25 秒语音注册。注册两名成员后，新录音会自动识别。\n"
             "5. 用波形下方的原音和结果切换试听。文件可从保存与导出菜单写为 WAV。\n\n"
             "在图内滚轮缩放横轴，在右侧标尺上滚轮缩放纵轴。可以拖动底部和右侧的选框或手柄。点“联动”可让两轴一起缩放。\n"
             "频谱默认适配两条曲线的共同电平范围。点下方“自动”可重新适配当前频段的纵轴。\n"
             "点击或拖动时间刻度定位，输入框也可输入时间。右上角可以切换上下或叠加。\n\n"
             "音频在录完后处理，单段最长 300 秒。原音和结果可另存为 16 kHz / 16 bit WAV。\n"
-            "声纹特征保存在软件目录的 data/speakers。")
+            "声纹特征保存在软件目录的 data/speakers/ecapa-v1。")
         dialog.exec()
 
     def closeEvent(self,event):

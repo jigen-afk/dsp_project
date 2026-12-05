@@ -188,6 +188,37 @@ def test_generated_echo_is_suppressed_from_previous_result(tmp_path, strength):
     window.close()
 
 
+@pytest.mark.parametrize("restore", ["full_strength", "undo"])
+def test_restore_after_partial_echo_suppression(tmp_path, restore):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(tmp_path)
+    dry = synthetic_voice(seconds=2)
+    window.set_original(dry)
+    window.apply_echo()
+    pump(app, window)
+    window.source_combo.setCurrentIndex(1)
+    window.reverb_strength.setValue(0.5)
+    window.reverb_button.click()
+    pump(app, window)
+    partial = window.processed.copy()
+    assert len(partial) > len(dry)
+    if restore == "full_strength":
+        window.reverb_strength.setValue(1)
+        window.reverb_button.click()
+    else:
+        for strength in (0.5, 0):
+            window.reverb_strength.setValue(strength)
+            window.reverb_button.click()
+            pump(app, window)
+            np.testing.assert_array_equal(window.processed, partial)
+        assert window.undo_echo_button.isEnabled()
+        window.undo_echo_button.click()
+    pump(app, window)
+    np.testing.assert_allclose(window.processed, dry, atol=2e-6)
+    assert window.echo_metadata is None
+    window.close()
+
+
 def test_echo_suppression_of_original_ignores_result_metadata(tmp_path):
     app = QApplication.instance() or QApplication([])
     window = MainWindow(tmp_path)

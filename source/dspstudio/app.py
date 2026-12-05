@@ -1207,7 +1207,10 @@ class MainWindow(QMainWindow):
             return self.error(str(exc))
         strength = self.reverb_strength.value()
         metadata = self.echo_metadata.copy() if self.source_combo.currentIndex() == 1 and self.echo_metadata else None
-        retained_metadata = metadata if strength == 0 else None
+        if metadata is not None and strength > 0:
+            # Each strength uses the same generated echo. Zero bypasses processing.
+            audio = metadata["generated_audio"]
+        retained_metadata = metadata if strength < 1 else None
         self.run_task("回声抑制",
                       lambda progress: suppress_echo(audio, strength, metadata, progress),
                       lambda result: self.set_result(result, "回声抑制", retained_metadata))
@@ -1254,7 +1257,9 @@ class MainWindow(QMainWindow):
             config = EchoConfig(self.echo_delay.value(),self.echo_decay.value(),self.echo_repeats.value())
             def done(result):
                 out,scale = result
-                self.set_result(out,"回声生成",{"config":config,"scale":scale,"length":len(x)})
+                self.set_result(out, "回声生成", {
+                    "config": config, "scale": scale, "length": len(x), "generated_audio": out,
+                })
             self.run_task("生成回声",lambda _:add_echo(x,config),done)
         except Exception as exc:
             self.error(str(exc))
@@ -1264,7 +1269,8 @@ class MainWindow(QMainWindow):
             return
         from .dsp import undo_echo
 
-        meta,x = self.echo_metadata.copy(),self.processed.copy()
+        meta = self.echo_metadata.copy()
+        x = meta["generated_audio"]
         self.run_task("按本次生成参数还原回声",lambda _:undo_echo(x,meta["config"],meta["scale"],meta["length"]),lambda out:self.set_result(out,"已知回声逆滤波还原"))
 
     def refresh_members(self):

@@ -78,7 +78,7 @@ def suppress_room_reverb(audio, strength=0.85, progress=None):
 
     spectrum = _spectrum(audio)
     output = spectrum.copy()
-    delay, taps = 4, 16
+    delay, taps = 4, 32
     history = delay + taps - 1
     # Independent frequency bins. Chunk time to bound memory for long clips.
     block_frames = 750
